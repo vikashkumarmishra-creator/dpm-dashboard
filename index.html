@@ -1712,9 +1712,68 @@ if (typeof module !== 'undefined') module.exports = { calculateConsumptionSpecif
 
 // Dedicated consumption inputs for the two specific-power cards only.
 let REAL_SPECIFIC_POWER_INPUTS = RESOURCE.real_specific_power_inputs_daily || {};
+let REAL_SPECIFIC_POWER_SHUTDOWN_DAYS = {};
+// Full calendar days inside a dated Planned stoppage confirm zero-production
+// days. Keep this evidence private to these two cards; do not extend ordinary log coverage.
+function readSpecificPowerShutdownDays(payload,asOf=new Date()){
+  const sections={
+    'Raw Mill':{ws:'PMS Raw Mill',production:'Production_In_Dry_RM_RM',running:'Raw Mill Running Hour'},
+    'Coal Mill':{ws:'PMS Coal Mill',production:'Fuel Dry Qty_Coal Mill',running:'Coal Mill Running Hour'},
+    'Kiln':{ws:'PMS Kiln',production:'Kiln Feed TPH (Process Value)',running:'Kiln Running Hour'},
+    'Crusher':{ws:'PMS Crusher',production:'BC-02 TPH',running:'Crusher (Apron) Running Hour'},
+  };
+  const stopRows=payload.worksheets?.['Process HOD File']||[],out={},today=toISO(asOf);
+  if(!stopRows.length)return out;
+  const secCol=findColLive(stopRows,'Section'),typeCol=findColLive(stopRows,'Type of Stoppage'),
+    stopCol=findColLive(stopRows,'Stop Date with Time'),startCol=findColLive(stopRows,'Start Date with Time');
+  if(!secCol||!typeCol||!stopCol||!startCol)return out;
+  const operationDates={};
+  Object.entries(sections).forEach(([sec,m])=>{
+    const rows=payload.worksheets?.[m.ws]||[];if(!rows.length)return;
+    const dCol=findColLive(rows,'Actual Date'),pCol=findColLive(rows,m.production),rCol=findColLive(rows,m.running);
+    if(!dCol||!pCol||!rCol)return;
+    rows.forEach(r=>{
+      const d=parseGvizDate(r[dCol])||(typeof r[dCol]==='string'?new Date(r[dCol]):null);
+      if(!d||isNaN(d))return;const iso=toISO(d);
+      if(iso<=today&&((numOrNull(r[pCol])||0)>0||(parseHoursCell(r[rCol])||0)>0))(operationDates[sec]||(operationDates[sec]=new Set())).add(iso);
+    });
+  });
+  Object.keys(operationDates).forEach(sec=>operationDates[sec]=[...operationDates[sec]].sort());
+  stopRows.forEach(r=>{
+    const sec=Object.keys(sections).find(k=>k.toLowerCase()===String(r[secCol]||'').trim().toLowerCase());
+    if(!sec||String(r[typeCol]||'').trim().toLowerCase()!=='planned')return;
+    const d=parseGvizDate(r[stopCol])||(typeof r[stopCol]==='string'?new Date(r[stopCol]):null);
+    if(!d||isNaN(d)||toISO(d)>today||!operationDates[sec]?.length||operationDates[sec][0]>toISO(d))return;
+    const first=new Date(d.getFullYear(),d.getMonth(),d.getDate());
+    if(d.getHours()||d.getMinutes()||d.getSeconds())first.setDate(first.getDate()+1);
+    const resumed=operationDates[sec].find(iso=>iso>toISO(d));
+    const end=new Date(today+'T00:00:00');
+    const rawEnd=r[startCol],closed=String(rawEnd??'').trim()!=='';
+    if(closed){
+      const restart=parseGvizDate(rawEnd)||(typeof rawEnd==='string'?new Date(rawEnd):null);
+      if(!restart||isNaN(restart)||restart<=d)return;
+      const lastFullDay=new Date(restart.getFullYear(),restart.getMonth(),restart.getDate());lastFullDay.setDate(lastFullDay.getDate()-1);
+      if(lastFullDay<end)end.setTime(lastFullDay.getTime());
+    }
+    if(resumed){const lastBeforeRun=new Date(resumed+'T00:00:00');lastBeforeRun.setDate(lastBeforeRun.getDate()-1);if(lastBeforeRun<end)end.setTime(lastBeforeRun.getTime());}
+    if(first>end)return;
+    const days=out[sec]||(out[sec]={});isoRangeDays(first,end).forEach(iso=>days[iso]=true);
+  });
+  return out;
+}
+function specificPowerShutdownDay(section,iso){
+  const rec=(REAL_ACTUAL[section]||{})[iso];
+  return !!REAL_SPECIFIC_POWER_SHUTDOWN_DAYS[section]?.[iso]&&(!rec||((rec.prod||0)===0&&(rec.run||0)===0));
+}
+function specificPowerProductionSum(section,dateFrom,dateTo){
+  const r=realActualSum(section,dateFrom,dateTo),days=isoRangeDays(dateFrom,dateTo);
+  const covered=days.filter(iso=>withinBounds(REAL_ACTUAL_BOUNDS,section,iso)||specificPowerShutdownDay(section,iso)).length;
+  return {...r,covered,full:covered===days.length};
+}
+
 
 function refreshLiveSpecificPowerInputs(payload) {
-  const data = {}, errors = [];
+  const data = {}, errors = [], shutdownDays=readSpecificPowerShutdownDays(payload);
   const mappings = [
     {ws:'PMS Raw Mill', fields:{rawMillAdditiveConsumed:'Clay WF 04 dry qty_RM', limestoneDry1:'Crushed LS WF 01 dry qty_RM', limestoneDry2:'Crushed LS WF 02 dry qty_RM', rawDryProduction:'Production_In_Dry_RM_RM'}},
     {ws:'PMS Kiln', fields:{kilnFeed:'Kiln Feed TPH (Process Value)', fuelMB:'MB process value (TPH)', fuelPC:'PC Process value (TPH)'}},
@@ -1747,6 +1806,10 @@ function refreshLiveSpecificPowerInputs(payload) {
       // this source's covered calendar range is a stopped day, hence zero
       // consumption. A present row with a blank reading remains unavailable.
       // Never infer zeros outside coverage or when the column is missing.
+      const shutdownSection=ws==='PMS Raw Mill'?'Raw Mill':ws==='PMS Kiln'?'Kiln':null;
+      Object.keys(shutdownDays[shutdownSection]||{}).forEach(iso=>{
+        if(!datesWithRows.has(iso)){const rec=data[iso]||(data[iso]={});rec[field]=0;}
+      });
       if(orderedDates.length){
         isoRangeDays(new Date(orderedDates[0]+'T00:00:00'),new Date(orderedDates[orderedDates.length-1]+'T00:00:00')).forEach(iso=>{
           if(!datesWithRows.has(iso)){
@@ -1756,7 +1819,7 @@ function refreshLiveSpecificPowerInputs(payload) {
       }
     });
   });
-  return {data,errors};
+  return {data,errors,shutdownDays};
 }
 
 function computeConsumptionPowerWindow(dateFrom,dateTo) {
@@ -1780,11 +1843,11 @@ function computeConsumptionPowerWindow(dateFrom,dateTo) {
     ['Raw Mill','rawMillProduction','rawMillKwh'],['Coal Mill','fuelProduction','fuelKwh'],['Kiln','clinkerProduction','kilnKwh'],
   ];
   sectionMap.forEach(([section,prodField,kwhField])=>{
-    const prod = realActualSum(section,dateFrom,dateTo);
+    const prod = specificPowerProductionSum(section,dateFrom,dateTo);
     const series = REAL_POWER[section] || {};
     const dayProd=iso=>(REAL_ACTUAL[section] && REAL_ACTUAL[section][iso] ? REAL_ACTUAL[section][iso].prod : 0);
     const bounds=REAL_ACTUAL_BOUNDS[section];
-    const matchedDays=days.filter(iso=>bounds && iso>=bounds.min && iso<=bounds.max && (dayProd(iso)===0 || Number.isFinite(series[iso])));
+    const matchedDays=days.filter(iso=>bounds && ((iso>=bounds.min && iso<=bounds.max)||specificPowerShutdownDay(section,iso)) && (dayProd(iso)===0 || Number.isFinite(series[iso])));
     const matchedProd=matchedDays.reduce((sum,iso)=>sum+dayProd(iso),0);
     // Material-specific rates use paired observations. A shorter source history
     // must not mix its production denominator with energy from unmatched days.
@@ -1821,6 +1884,8 @@ function computeConsumptionPowerWindow(dateFrom,dateTo) {
   const partialRates=rateCoverage.filter(r=>r.partial);
   const rateCoverageNote=partialRates.length ? 'Partial rate coverage: '+partialRates.map(r=>r.section+' '+r.covered+'/'+r.total+' days ('+r.from+' to '+r.to+')').join('; ')+'. Each rate pairs energy and production from the same observed days and is applied to the selected period\'s material consumption. Final clinker and cement denominators cover the full selected period.' : '';
   const rateCoverageLabel=partialRates.length ? 'Rate coverage '+Math.min(...partialRates.map(r=>r.covered))+'/'+days.length+' days' : '';
+  const shutdownUsed=sectionMap.map(([section])=>({section,days:days.filter(iso=>specificPowerShutdownDay(section,iso)&&!withinBounds(REAL_ACTUAL_BOUNDS,section,iso))})).filter(r=>r.days.length);
+  const shutdownNote=shutdownUsed.length?'Confirmed planned shutdown: '+shutdownUsed.map(r=>r.section+' '+r.days.length+' day(s), '+r.days[0]+' to '+r.days[r.days.length-1]).join('; ')+'. No-production days contribute zero section power, following the agreed rule. Cement milling continues to use its actual production and meter.':'';
   const clinkerReasons=[];
   result.sections.filter(row=>row.allocatedKwh===null && row.production===0).forEach(row=>clinkerReasons.push('No '+row.label+' production'));
   const sourceNames={rawMillAdditiveConsumed:'Raw Mill WF-04 consumption',limestoneDry1:'Limestone WF-01 dry quantity',limestoneDry2:'Limestone WF-02 dry quantity',rawDryProduction:'Raw Mill dry production',kilnFeed:'Kiln feed',fuelMB:'MB fuel consumption',fuelPC:'PC fuel consumption',cementBlackFlyAshConsumed:'Cement black fly ash consumption'};
@@ -1833,7 +1898,7 @@ function computeConsumptionPowerWindow(dateFrom,dateTo) {
     if(input.ppcClinkerFactorPct===null || input.opcClinkerFactorPct===null) cementReasons.push('Clinker factor data unavailable');
     if(input.ppcKwh===null) cementReasons.push('Cement mill power data unavailable');
   }
-  return {...result,input,missing,clinkerReasons,cementReasons,rateCoverage,rateCoverageNote,rateCoverageLabel,
+  return {...result,input,missing,shutdownNote,clinkerReasons,cementReasons,rateCoverage,rateCoverageNote,rateCoverageLabel,
     clinkerReason:(clinkerReasons[0]||'').startsWith('Missing source data:')?'Source data unavailable':(clinkerReasons[0]||''),
     cementReason:(cementReasons[0]||'').startsWith('Missing source data:')?'Source data unavailable':(cementReasons[0]||''),
     badge:result.clinkerSpecific===null?'SAMPLE':(partialRates.length?'LIVE (partial)':'LIVE'),
@@ -1860,7 +1925,7 @@ function computeConsumptionTargetWindow(dateFrom,dateTo,actual){
   const mappings=[['Additive Crusher','additiveProduction'],['Crusher','limestoneProduction'],['Raw Mill','rawMillProduction'],['Coal Mill','fuelProduction'],['Kiln','clinkerProduction']];
   // Target calculations require material production coverage, not electrical readings.
   mappings.forEach(([section,field])=>{
-    const prod=realActualSum(section,dateFrom,dateTo);
+    const prod=specificPowerProductionSum(section,dateFrom,dateTo);
     const usable=section==='Kiln'?prod.full:prod.covered>0;
     input[field]=usable?prod.prod:null;
   });
@@ -1900,7 +1965,7 @@ function buildConsumptionPowerHover(h) {
       <tr><td class="rowhead">Total cement production</td><td>${fmt(input.cementProduction,5)} MT</td></tr>
       <tr><td class="rowhead">Cement grinding power ÷ cement production</td><td>${fmt(c.cementGrindingSpecific,5)} kWh/MT</td></tr>
       </tbody><tfoot><tr><td class="rowhead">Clinkerization specific power × overall clinker factor + cement grinding specific power</td><td>${fmt(c.cementSpecific,2)} kWh/MT</td></tr>
-      <tr><td class="rowhead">Consumption-based target</td><td>${fmt(h.target,2)} kWh/MT</td></tr></tfoot></table></div><div class="kpi-hover-note">Zero cement production gives zero specific power. Each zero-production section contributes zero power for that day, including within date-range totals.</div>${missing}${buildConsumptionTargetHover(h)}</div>`;
+      <tr><td class="rowhead">Consumption-based target</td><td>${fmt(h.target,2)} kWh/MT</td></tr></tfoot></table></div><div class="kpi-hover-note">Zero cement production gives zero specific power. Each zero-production section contributes zero power for that day, including within date-range totals.</div>${missing}${c.shutdownNote?'<div class="kpi-hover-note">'+c.shutdownNote+'</div>':''}${buildConsumptionTargetHover(h)}</div>`;
   }
   const rows=c.sections.map(row=>`<tr><td class="rowhead">${row.label}</td><td>${fmt(row.production,3)}</td><td>${fmt(row.meterEnergy,3)}</td><td>${fmt(row.specific,5)}</td><td>${fmt(row.consumed,3)}</td><td>${fmt(row.allocatedKwh,3)}</td></tr>`).join('');
   return `<div class="kpi-hover-panel consumption-power-panel"><div class="kpi-hover-title">${kpiBadgeHtml(c.badge)} Specific Power Till Clinkerization</div>
@@ -1909,7 +1974,7 @@ function buildConsumptionPowerHover(h) {
     <tr><td class="rowhead" colspan="5">÷ Clinker production (MT)</td><td>${fmt(input.clinkerProduction,5)}</td></tr>
     <tr><td class="rowhead" colspan="5">= Specific Power Till Clinkerization (kWh/MT)</td><td>${fmt(c.clinkerSpecific,1)}</td></tr>
     <tr><td class="rowhead" colspan="5">Consumption-based target (kWh/MT)</td><td>${fmt(h.target,1)}</td></tr></tfoot></table></div>
-    <div class="kpi-hover-note">Additive consumption = Raw Mill WF-04 + cement black fly ash (FJ). Raw meal consumed = kiln feed × 96%. Limestone consumed = raw meal consumed × (WF-01 dry + WF-02 dry) ÷ raw meal production. Fuel consumed = MB + PC. Zero-production sections contribute zero power for that day; metered standby energy on those days is excluded from date-range totals. No Raw Mill production gives zero current-day limestone mix allocation. Zero clinker production gives zero clinkerization specific power. Full precision is retained until display.</div>${missing}${buildConsumptionTargetHover(h)}</div>`;
+    <div class="kpi-hover-note">Additive consumption = Raw Mill WF-04 + cement black fly ash (FJ). Raw meal consumed = kiln feed × 96%. Limestone consumed = raw meal consumed × (WF-01 dry + WF-02 dry) ÷ raw meal production. Fuel consumed = MB + PC. Zero-production sections contribute zero power for that day; metered standby energy on those days is excluded from date-range totals. No Raw Mill production gives zero current-day limestone mix allocation. Zero clinker production gives zero clinkerization specific power. Full precision is retained until display.</div>${missing}${c.shutdownNote?'<div class="kpi-hover-note">'+c.shutdownNote+'</div>':''}${buildConsumptionTargetHover(h)}</div>`;
 }
 
 // The headline retains its registered main-process parameter list, but every
@@ -5467,6 +5532,7 @@ async function doLiveQualityRefresh(){
     const spHeatResult = refreshLiveKilnSpecificHeat(payload);
     const specificPowerResult = refreshLiveSpecificPowerInputs(payload);
     REAL_SPECIFIC_POWER_INPUTS = specificPowerResult.data;
+    REAL_SPECIFIC_POWER_SHUTDOWN_DAYS = specificPowerResult.shutdownDays||{};
     const gotAny = Object.keys(data).length>0;
     const gotProd = Object.keys(prodResult.data).length>0;
     const gotStop = Object.keys(stopResult.data).length>0;
