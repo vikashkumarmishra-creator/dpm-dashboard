@@ -1184,8 +1184,18 @@ function realCppTargetValue(col, dateFrom, dateTo){
 // stoppage bucket and combined (PPC+OPC) running hours. The electrical sub-meter is likewise one
 // combined reading per physical unit, so Power (KWh/Ton) uses the same combined key for Cement
 // Mill PPC/OPC (one shared meter, no way to split PPC vs OPC consumption).
-const MTBF_STOPPAGE_KEY = { 'Cement Mill PPC':'Cement Mill', 'Cement Mill OPC':'Cement Mill' };
-const POWER_SECTION_KEY = { 'Cement Mill PPC':'Cement Mill', 'Cement Mill OPC':'Cement Mill' };
+const CEMENT_PRODUCT_KEYS=['Cement Mill PPC','Cement Mill OPC','Cement Mill Roof Xpert'];
+function cementProductKey(value){
+  const t=String(value||'').trim().toUpperCase().replace(/\s+/g,' ');
+  if(t==='ROOF XPERT'||t==='ROOFXPERT')return 'Cement Mill Roof Xpert';
+  if(t.includes('PPC'))return 'Cement Mill PPC';if(t.includes('OPC'))return 'Cement Mill OPC';return null;
+}
+function cementActualTotals(dateFrom,dateTo){
+  const rows=CEMENT_PRODUCT_KEYS.map(k=>realActualSum(k,dateFrom,dateTo));
+  return {prod:rows.reduce((n,r)=>n+r.prod,0),run:rows.reduce((n,r)=>n+r.run,0),full:rows.every(r=>r.full),covered:Math.min(...rows.map(r=>r.covered)),total:rows[0].total};
+}
+const MTBF_STOPPAGE_KEY = { 'Cement Mill PPC':'Cement Mill', 'Cement Mill OPC':'Cement Mill', 'Cement Mill Roof Xpert':'Cement Mill' };
+const POWER_SECTION_KEY = { 'Cement Mill PPC':'Cement Mill', 'Cement Mill OPC':'Cement Mill', 'Cement Mill Roof Xpert':'Cement Mill' };
 function isoRangeDays(dateFrom, dateTo){
   const days=[]; const cur = new Date(dateFrom.getFullYear(), dateFrom.getMonth(), dateFrom.getDate());
   const end = new Date(dateTo.getFullYear(), dateTo.getMonth(), dateTo.getDate());
@@ -1359,15 +1369,8 @@ function plantTargetHrsForWindow(dateFrom, dateTo){
 }
 // Real running hours to use as the MTBF numerator -- for the two Cement Mill rows this combines
 // PPC+OPC running hours (one physical mill), matching MTBF_STOPPAGE_KEY above.
-function realMtbfRunHours(secKey, dateFrom, dateTo){
-  if(secKey==='Cement Mill PPC' || secKey==='Cement Mill OPC'){
-    const ppc = realActualSum('Cement Mill PPC', dateFrom, dateTo);
-    const opc = realActualSum('Cement Mill OPC', dateFrom, dateTo);
-    const covered = Math.min(ppc.covered, opc.covered);
-    const total = ppc.total;
-    return { run: ppc.run+opc.run, full: ppc.full && opc.full, covered, total };
-  }
-  return realActualSum(secKey, dateFrom, dateTo);
+function realMtbfRunHours(secKey,dateFrom,dateTo){
+  return CEMENT_PRODUCT_KEYS.includes(secKey)?cementActualTotals(dateFrom,dateTo):realActualSum(secKey,dateFrom,dateTo);
 }
 // Availability/utilization use the three bag packers from November; Dispatch Run Hours
 // and TPH retain Old + New + Bulker + Special Packer as requested separately.
@@ -1391,13 +1394,8 @@ function realAvailabilityRunHours(secKey,dateFrom,dateTo){
 // Cement Mill's meter is shared by PPC+OPC (one mill); every other section maps 1:1 to its own
 // realActualSum (Crusher already combines HG+LG, Packing Plant already combines Old+New+Bulker,
 // per how real_actual_daily was built).
-function combinedProdForPower(secKey, dateFrom, dateTo){
-  if(secKey==='Cement Mill PPC' || secKey==='Cement Mill OPC'){
-    const ppc = realActualSum('Cement Mill PPC', dateFrom, dateTo);
-    const opc = realActualSum('Cement Mill OPC', dateFrom, dateTo);
-    return { prod: ppc.prod+opc.prod, full: ppc.full && opc.full, covered: Math.min(ppc.covered, opc.covered), total: ppc.total };
-  }
-  return realActualSum(secKey, dateFrom, dateTo);
+function combinedProdForPower(secKey,dateFrom,dateTo){
+  return CEMENT_PRODUCT_KEYS.includes(secKey)?cementActualTotals(dateFrom,dateTo):realActualSum(secKey,dateFrom,dateTo);
 }
 // Real Power (KWh/Ton Material) = SUM(kWh over the window) / SUM(production over the window) --
 // per your formula: sum first, then divide (not an average of daily ratios). Guards the
@@ -1423,6 +1421,15 @@ function realPowerRatio(secKey, dateFrom, dateTo){
 // consistent with how Actual TPH/Power are computed. Coverage is presence-based (a date missing
 // from the sheet is "not covered", not "target = 0") -- see the note on REAL_TARGET above.
 function realTargetSum(secKey, dateFrom, dateTo){
+  if(secKey==='Cement Mill Roof Xpert'){
+    const days=isoRangeDays(dateFrom,dateTo),rows=days.map(d=>(REAL_TARGET[secKey]||{})[d]).filter(Boolean);
+    const prodRows=rows.filter(r=>Number.isFinite(r.prod)),rates=rows.filter(r=>Number.isFinite(r.power)),tphRows=rows.filter(r=>Number.isFinite(r.tph));
+    const prod=prodRows.length?prodRows.reduce((n,r)=>n+r.prod,0):null,run=prodRows.reduce((n,r)=>n+(r.run||0),0);
+    const paired=rates.filter(r=>r.prod>0),weight=paired.reduce((n,r)=>n+r.prod,0);
+    return {prod,run,tph:run>0?prod/run:tphRows.length?tphRows.reduce((n,r)=>n+r.tph,0)/tphRows.length:null,
+      power:weight>0?paired.reduce((n,r)=>n+r.power*r.prod,0)/weight:rates.length?rates.reduce((n,r)=>n+r.power,0)/rates.length:null,
+      covered:prodRows.length,total:days.length,full:prodRows.length===days.length};
+  }
   const days = isoRangeDays(dateFrom, dateTo);
   const bySec = REAL_TARGET[secKey] || {};
   let run=0, prod=0, powerNum=0, covered=0;
@@ -1520,6 +1527,7 @@ const SECTION_ORDER = [
   {key:'Kiln',             label:'Kiln',              color:'var(--series-5)'},
   {key:'Cement Mill PPC',  label:'Cement PPC',        color:'var(--series-6)'},
   {key:'Cement Mill OPC',  label:'Cement OPC',        color:'var(--series-7)'},
+  {key:'Cement Mill Roof Xpert',label:'Cement Roof Xpert',color:'var(--series-8)'},
   {key:'Cement Mill Total',label:'Cement Total',      color:'var(--series-8)', computed:true},
   {key:'Packing Plant',    label:'Dispatch Total',    color:'var(--series-1)'},
 ];
@@ -1532,12 +1540,27 @@ const SECTION_ORDER = [
 // breakdown events). Likewise Actual Power already shares one combined production denominator
 // (see combinedProdForPower above), so ppc.actualPower === opc.actualPower already; the weighted
 // average below simply preserves that value rather than assuming it needs re-deriving.
-function mergeCementMillRow(ppc, opc){
+function mergeCementMillRow(ppc, opc, roof=null){
   const totTargetProd = ppc.targetProd + opc.targetProd;
   // A missing (null) side means no real data for that product -- leave the combined figure blank
   // rather than letting null silently count as 0.
   const totActualProd = (ppc.actualProd==null || opc.actualProd==null) ? null : ppc.actualProd + opc.actualProd;
   const worstCoverage = (a,b) => (a==='none' || b==='none') ? 'none' : ((a==='full' && b==='full') ? 'full' : 'partial');
+  if(roof){
+    const base=mergeCementMillRow(ppc,opc),active=roof.actualProd>0||roof.targetProd>0;
+    const target=base.targetProd+(roof.targetProd||0),actual=base.actualProd==null||roof.actualProd==null?null:base.actualProd+roof.actualProd;
+    const quality=roof.actualProd>0;
+    return {...base,targetProd:target,targetPower:target>0?(base.targetPower*base.targetProd+(roof.targetPower||0)*(roof.targetProd||0))/target:null,
+      actualProd:actual,actualRunHours:base.actualRunHours==null||roof.actualRunHours==null?null:base.actualRunHours+roof.actualRunHours,
+      actualPower:base.actualPower,gapPct:target>0&&actual!=null?(actual/target-1)*100:null,
+      targetCoverage:active?(base.targetCoverage==='full'&&roof.targetCoverage==='full'?'full':'partial'):base.targetCoverage,
+      targetCoveredDays:active?Math.min(base.targetCoveredDays,roof.targetCoveredDays):base.targetCoveredDays,
+      actualCoverage:worstCoverage(base.actualCoverage,roof.actualCoverage),actualCoveredDays:Math.min(base.actualCoveredDays,roof.actualCoveredDays),
+      badQualityProd:base.badQualityProd+roof.badQualityProd,
+      qualityCoverage:quality?worstCoverage(base.qualityCoverage,roof.qualityCoverage):base.qualityCoverage,
+      qualityCoveredDays:quality?Math.min(base.qualityCoveredDays,roof.qualityCoveredDays):base.qualityCoveredDays,
+      qualityBreakdown:base.qualityBreakdown.concat((roof.qualityBreakdown||[]).map(r=>({...r,group:'Roof Xpert'})))};
+  }
   return {
     secKey: 'Cement Mill PPC', // only used as a fallback key for bounds-text tooltips; PPC/OPC/Cement Mill bounds are effectively the same window
     targetProd: totTargetProd, targetTph: null,
@@ -1582,7 +1605,7 @@ function physicalSectionRows(dateFrom, dateTo){
     {label:'Raw Mill',         color:'var(--series-3)', r:computeSectionRow('Raw Mill', dateFrom, dateTo)},
     {label:'Fuel Mill',        color:'var(--series-4)', r:computeSectionRow('Coal Mill', dateFrom, dateTo)},
     {label:'Kiln',             color:'var(--series-5)', r:computeSectionRow('Kiln', dateFrom, dateTo)},
-    {label:'Cement Mill',      color:'var(--series-6)', r:mergeCementMillRow(ppc, opc)},
+    {label:'Cement Mill',      color:'var(--series-6)', r:mergeCementMillRow(ppc, opc, computeSectionRow('Cement Mill Roof Xpert',dateFrom,dateTo))},
     {label:'Dispatch Total',   color:'var(--series-1)', r:computeSectionRow('Packing Plant', dateFrom, dateTo)},
   ];
 }
@@ -1599,13 +1622,14 @@ const PRODUCTION_TARGETS = {
   'Kiln':             {tph: 90.17,power: 68.0, hours: 24.0, prodPerHour: 90.17},
   'Cement Mill PPC':  {tph: 165,  power: 32.0, hours: 22.0, prodPerHour: 165},
   'Cement Mill OPC':  {tph: 132,  power: 34.0, hours: 20.6, prodPerHour: 132},
+  'Cement Mill Roof Xpert':{tph:null,power:null,hours:null,prodPerHour:null},
   'Packing Plant':    {tph: 110,  power: 3.6,  hours: 20,   prodPerHour: 110},
 };
 // Map DPM section keys -> MTBF.xlsx section names (real historical file)
 const MTBF_SECTION_MAP = {
   'Additive Crusher':'Additive Crusher', 'Crusher':'Crusher', 'Raw Mill':'Raw Mill',
   'Coal Mill':'Coal Mill', 'Kiln':'Kiln', 'Cement Mill PPC':'Cement Mill',
-  'Cement Mill OPC':'Cement Mill', 'Packing Plant':'Packing Plant',
+  'Cement Mill OPC':'Cement Mill', 'Cement Mill Roof Xpert':'Cement Mill', 'Packing Plant':'Packing Plant',
 };
 function latestNonNull(arr){
   for(let i=arr.length-1;i>=0;i--){ if(arr[i]!=null) return arr[i]; }
@@ -1698,11 +1722,13 @@ function calculateConsumptionSpecificPower(input) {
   const clinkerSpecific = ratio(clinkerKwh, input.clinkerProduction);
   // Preserve the dashboard's authoritative cement total, independently of displayed
   // PPC/OPC production rounding. Keep full precision until the card is formatted.
-  const weightedClinkerQty = [input.ppcProduction, input.opcProduction, input.ppcClinkerFactorPct, input.opcClinkerFactorPct].every(valid)
-    && input.ppcClinkerFactorPct <= 100 && input.opcClinkerFactorPct <= 100
-    ? (input.ppcProduction * input.ppcClinkerFactorPct + input.opcProduction * input.opcClinkerFactorPct) / 100 : null;
+  const roofQty=input.roofProduction===undefined?0:input.roofProduction,roofFactor=input.roofClinkerFactorPct===undefined?0:input.roofClinkerFactorPct;
+  const weightedClinkerQty = [input.ppcProduction, input.opcProduction, input.ppcClinkerFactorPct, input.opcClinkerFactorPct,roofQty,roofFactor].every(valid)
+    && input.ppcClinkerFactorPct <= 100 && input.opcClinkerFactorPct <= 100 && roofFactor<=100
+    ? (input.ppcProduction * input.ppcClinkerFactorPct + input.opcProduction * input.opcClinkerFactorPct+roofQty*roofFactor) / 100 : null;
   const overallClinkerFactor = ratio(weightedClinkerQty, input.cementProduction);
-  const cementGrindingKwh = valid(input.ppcKwh) && valid(input.opcKwh) ? input.ppcKwh + input.opcKwh : null;
+  const roofEnergy=input.roofKwh===undefined?0:input.roofKwh;
+  const cementGrindingKwh = valid(input.ppcKwh) && valid(input.opcKwh)&&valid(roofEnergy) ? input.ppcKwh + input.opcKwh+roofEnergy : null;
   const cementGrindingSpecific = ratio(cementGrindingKwh, input.cementProduction);
   const cementSpecific = input.cementProduction===0 ? 0 : (clinkerSpecific !== null && overallClinkerFactor !== null && cementGrindingSpecific !== null
     ? clinkerSpecific * overallClinkerFactor + cementGrindingSpecific : null);
@@ -1864,7 +1890,8 @@ function computeConsumptionPowerWindow(dateFrom,dateTo) {
   const ppc = realActualSum('Cement Mill PPC',dateFrom,dateTo), opc = realActualSum('Cement Mill OPC',dateFrom,dateTo);
   input.ppcProduction = ppc.full ? ppc.prod : null;
   input.opcProduction = opc.full ? opc.prod : null;
-  input.cementProduction = input.ppcProduction!==null && input.opcProduction!==null ? input.ppcProduction+input.opcProduction : null;
+  const roof=realActualSum('Cement Mill Roof Xpert',dateFrom,dateTo);input.roofProduction=roof.full?roof.prod:null;
+  input.cementProduction = [input.ppcProduction,input.opcProduction,input.roofProduction].every(v=>v!==null)?input.ppcProduction+input.opcProduction+input.roofProduction:null;
   const ppcCF = realClinkerFactorActual('Cement Mill PPC',dateFrom,dateTo), opcCF = realClinkerFactorActual('Cement Mill OPC',dateFrom,dateTo);
   const clinkerFactorCovered=(section,prod)=>prod.full && days.every(iso=>{
     const quantity=(REAL_ACTUAL[section]||{})[iso]?.prod||0;
@@ -1872,14 +1899,15 @@ function computeConsumptionPowerWindow(dateFrom,dateTo) {
   });
   input.ppcClinkerFactorPct = ppc.full && ppc.prod===0 ? 0 : (clinkerFactorCovered('Cement Mill PPC',ppc) ? ppcCF.actual : null);
   input.opcClinkerFactorPct = opc.full && opc.prod===0 ? 0 : (clinkerFactorCovered('Cement Mill OPC',opc) ? opcCF.actual : null);
+  input.roofClinkerFactorPct=roof.full&&roof.prod===0?0:clinkerFactorCovered('Cement Mill Roof Xpert',roof)?realClinkerFactorActual('Cement Mill Roof Xpert',dateFrom,dateTo).actual:null;
   const cementPower = REAL_POWER['Cement Mill'] || {};
   // One shared electrical meter: use its energy once, equivalent to PPC+OPC
   // allocated energies in Sheet1, without double counting the physical mill.
-  const cementDayProd=iso=>['Cement Mill PPC','Cement Mill OPC'].reduce((sum,sec)=>sum+((REAL_ACTUAL[sec]||{})[iso]?.prod||0),0);
-  input.ppcKwh = ppc.full && opc.full && days.every(iso=>cementDayProd(iso)===0 || Number.isFinite(cementPower[iso]))
+  const cementDayProd=iso=>CEMENT_PRODUCT_KEYS.reduce((sum,sec)=>sum+((REAL_ACTUAL[sec]||{})[iso]?.prod||0),0);
+  input.ppcKwh = ppc.full && opc.full && roof.full && days.every(iso=>cementDayProd(iso)===0 || Number.isFinite(cementPower[iso]))
     ? days.reduce((sum,iso)=>sum+(cementDayProd(iso)===0 ? 0 : cementPower[iso]),0) : null;
   input.cementMeterKwh = days.every(iso=>Number.isFinite(cementPower[iso])) ? days.reduce((sum,iso)=>sum+cementPower[iso],0) : null;
-  input.opcKwh = 0;
+  input.opcKwh = 0;input.roofKwh=0;
   const result = calculateConsumptionSpecificPower(input);
   const partialRates=rateCoverage.filter(r=>r.partial);
   const rateCoverageNote=partialRates.length ? 'Partial rate coverage: '+partialRates.map(r=>r.section+' '+r.covered+'/'+r.total+' days ('+r.from+' to '+r.to+')').join('; ')+'. Each rate pairs energy and production from the same observed days and is applied to the selected period\'s material consumption. Final clinker and cement denominators cover the full selected period.' : '';
@@ -1895,7 +1923,7 @@ function computeConsumptionPowerWindow(dateFrom,dateTo) {
   if(input.cementProduction!==0) {
     if(result.clinkerSpecific===null) cementReasons.push(...clinkerReasons);
     if(input.cementProduction===null) cementReasons.push('Cement production data unavailable');
-    if(input.ppcClinkerFactorPct===null || input.opcClinkerFactorPct===null) cementReasons.push('Clinker factor data unavailable');
+    if(input.ppcClinkerFactorPct===null || input.opcClinkerFactorPct===null||input.roofClinkerFactorPct===null) cementReasons.push('Clinker factor data unavailable');
     if(input.ppcKwh===null) cementReasons.push('Cement mill power data unavailable');
   }
   return {...result,input,missing,shutdownNote,clinkerReasons,cementReasons,rateCoverage,rateCoverageNote,rateCoverageLabel,
@@ -1918,6 +1946,7 @@ function calculateConsumptionTargetPower(input,rates){
   const grinding=(qty,rate)=>qty===0?0:(Number.isFinite(qty)&&qty>=0&&Number.isFinite(rate)&&rate>=0?qty*rate:null);
   targetInput.ppcKwh=grinding(input.ppcProduction,rates['Cement Mill PPC']);
   targetInput.opcKwh=grinding(input.opcProduction,rates['Cement Mill OPC']);
+  targetInput.roofKwh=grinding(input.roofProduction===undefined?0:input.roofProduction,rates['Cement Mill Roof Xpert']);
   return {...calculateConsumptionSpecificPower(targetInput),input:targetInput,rates};
 }
 function computeConsumptionTargetWindow(dateFrom,dateTo,actual){
@@ -1929,7 +1958,7 @@ function computeConsumptionTargetWindow(dateFrom,dateTo,actual){
     const usable=section==='Kiln'?prod.full:prod.covered>0;
     input[field]=usable?prod.prod:null;
   });
-  [...mappings.map(m=>m[0]),'Cement Mill PPC','Cement Mill OPC'].forEach(section=>{
+  [...mappings.map(m=>m[0]),...CEMENT_PRODUCT_KEYS].forEach(section=>{
     rates[section]=computeSectionRow(section,dateFrom,dateTo).targetPower;
   });
   return calculateConsumptionTargetPower(input,rates);
@@ -1940,6 +1969,7 @@ function buildConsumptionTargetHover(h){
   const cement=h.metric==='cement'?`<tr><td class="rowhead" colspan="3">Overall actual clinker factor</td><td>${fmt(t.overallClinkerFactor===null?null:t.overallClinkerFactor*100,5)}%</td></tr>
     <tr><td class="rowhead">PPC grinding target</td><td>${fmt(t.input.ppcProduction,3)}</td><td>${fmt(t.rates['Cement Mill PPC'],5)}</td><td>${fmt(t.input.ppcKwh,3)}</td></tr>
     <tr><td class="rowhead">OPC grinding target</td><td>${fmt(t.input.opcProduction,3)}</td><td>${fmt(t.rates['Cement Mill OPC'],5)}</td><td>${fmt(t.input.opcKwh,3)}</td></tr>
+    <tr><td class="rowhead">Roof Xpert grinding target</td><td>${fmt(t.input.roofProduction,3)}</td><td>${fmt(t.rates['Cement Mill Roof Xpert'],5)}</td><td>${fmt(t.input.roofKwh,3)}</td></tr>
     <tr><td class="rowhead" colspan="3">Production-weighted cement grinding target (kWh/MT)</td><td>${fmt(t.cementGrindingSpecific,5)}</td></tr>
     <tr><td class="rowhead" colspan="3">= Till Cement target (kWh/MT)</td><td>${fmt(t.cementSpecific,2)}</td></tr>`:'';
   return `<div class="kpi-hover-title" style="margin-top:14px">Target calculation — consumption basis</div>
@@ -1959,8 +1989,8 @@ function buildConsumptionPowerHover(h) {
     return `<div class="kpi-hover-panel consumption-power-panel"><div class="kpi-hover-title">${kpiBadgeHtml(c.cementBadge)} Specific Power Till Cement</div>
       <div class="kpi-hover-table-wrap"><table class="kpi-hover-table" style="min-width:430px;"><thead><tr><th>Calculation</th><th>Actual</th></tr></thead><tbody>
       <tr><td class="rowhead">Specific Power Till Clinkerization (unrounded)</td><td>${fmt(c.clinkerSpecific,5)} kWh/MT</td></tr>
-      <tr><td class="rowhead">Overall clinker factor: (PPC MT × PPC factor + OPC MT × OPC factor) ÷ total cement MT</td><td>${fmt(c.overallClinkerFactor===null?null:c.overallClinkerFactor*100,5)}%</td></tr>
-      <tr><td class="rowhead">Cement mill meter (PPC + OPC, one meter)</td><td>${fmt(input.cementMeterKwh,3)} kWh</td></tr>
+      <tr><td class="rowhead">Overall clinker factor: (PPC MT × PPC factor + OPC MT × OPC factor + Roof Xpert MT × Roof Xpert factor) ÷ total cement MT</td><td>${fmt(c.overallClinkerFactor===null?null:c.overallClinkerFactor*100,5)}%</td></tr>
+      <tr><td class="rowhead">Cement mill meter (PPC + OPC + Roof Xpert, one meter)</td><td>${fmt(input.cementMeterKwh,3)} kWh</td></tr>
       <tr><td class="rowhead">Cement mill power used (zero-production days excluded)</td><td>${fmt(c.cementGrindingKwh,3)} kWh</td></tr>
       <tr><td class="rowhead">Total cement production</td><td>${fmt(input.cementProduction,5)} MT</td></tr>
       <tr><td class="rowhead">Cement grinding power ÷ cement production</td><td>${fmt(c.cementGrindingSpecific,5)} kWh/MT</td></tr>
@@ -2211,23 +2241,24 @@ function bindPowerBalanceCard(){
 }
 
 const CF_MATERIALS = [{"id": "ntpc", "label": "NTPC Fly Ash", "header": "NTPC Fly Ash Dry Qty", "flyColumn": "DS", "gypsumColumn": "FF"}, {"id": "local", "label": "Local Fly Ash", "header": "Local Fly Ash Dry Qty", "flyColumn": "DT", "gypsumColumn": "FG"}, {"id": "cpp", "label": "CPP Fly Ash", "header": "CPP Fly Ash Dry Qty", "flyColumn": "DU", "gypsumColumn": "FH"}, {"id": "bed", "label": "CPP Bed Ash", "header": "CPP Bed Ash Dry Qty", "flyColumn": "DV", "gypsumColumn": "FI"}, {"id": "black", "label": "Black Shale / Black Fly Ash", "header": "Black Fly Ash Dry Qty", "flyColumn": "DW", "gypsumColumn": "FJ"}, {"id": "ls", "label": "Crushed Limestone", "header": "Crushed LS Dry Qty", "flyColumn": "DX", "gypsumColumn": "FK"}, {"id": "gypsum", "label": "Gypsum", "header": "Gypsum Dry Qty", "flyColumn": "DY", "gypsumColumn": "FL"}];
-let REAL_CF_ADDITIVES = {'Cement Mill PPC':{},'Cement Mill OPC':{}};
+let REAL_ROOF_TARGET_ADDITIVE_ROWS=[];
+let REAL_CF_ADDITIVES = {'Cement Mill PPC':{},'Cement Mill OPC':{},'Cement Mill Roof Xpert':{}};
 const CF_ADDITIVE_COLUMNS = [
   {key:'CF Gypsum Dry Qty',label:'Gypsum Dry Qty',column:'CH'},
   {key:'CF Fly Ash Dry Qty',label:'Fly Ash Dry Qty',column:'CI'},
   {key:'CF Total Additive Dry Qty',label:'Total Additive Dry Qty',column:'CJ'}
 ];
 function readClinkerAdditives(rows){
-  const data={'Cement Mill PPC':{},'Cement Mill OPC':{}};
+  const data={'Cement Mill PPC':{},'Cement Mill OPC':{},'Cement Mill Roof Xpert':{}};
   const dCol=findColLive(rows,'Actual Date'),tCol=findColLive(rows,'Type of Cement');
   if(!dCol || !tCol)return {data,error:'Clinker additive Date or Type of Cement column missing.'};
   const fields=[...CF_ADDITIVE_COLUMNS,...CF_MATERIALS.flatMap(m=>['Fly','Gypsum'].map(stream=>({key:'CF '+stream+' '+m.id})))];
   const columns=fields.map(f=>findColLive(rows,f.key));
   rows.forEach(r=>{
-    const type=String(r[tCol]||'').trim().toUpperCase();if(type!=='PPC' && type!=='OPC')return;
+    const section=cementProductKey(r[tCol]);if(!section)return;
     const d=parseGvizDate(r[dCol]) || (typeof r[dCol]==='string'?new Date(r[dCol]):null);
     if(!d || isNaN(d))return;
-    const daily=data['Cement Mill '+type],iso=toISO(d);
+    const daily=data[section],iso=toISO(d);
     const day=daily[iso]||(daily[iso]={});
     day._rows=(day._rows||0)+1;
     fields.forEach((f,i)=>{
@@ -2251,7 +2282,15 @@ function clinkerAdditiveSummary(section,dateFrom,dateTo){
     days.forEach(d=>{const rec=daily[d]||{},fields=keys.map(k=>rec[k]);if(fields.every(v=>v && v.n===rec._rows)){sum+=fields.reduce((s,v)=>s+v.sum,0);n++;const cem=(REAL_CLINKER_CEMENT[section]||{})[d];if(typeof cem==='number' && Number.isFinite(cem)){cement+=cem;paired++;}}});
     return {...f,value:n?sum:null,percent:n && paired===n && cement>0?sum/cement*100:null,n,total:days.length};
   }
-  const materials=CF_MATERIALS.map(m=>total({...m,column:m.flyColumn+' + '+m.gypsumColumn},['CF Fly '+m.id,'CF Gypsum '+m.id]));
+  const materials=CF_MATERIALS.map(m=>{
+    const result=total({...m,column:m.flyColumn+' + '+m.gypsumColumn},['CF Fly '+m.id,'CF Gypsum '+m.id]);
+    if(section==='Cement Mill Roof Xpert'){
+      const term={ntpc:'NTPC Fly Ash',local:'Local Fly Ash',cpp:'CPP Fly Ash',bed:'CPP Bed Ash',black:'Black Fly Ash',ls:'Crushed LS',gypsum:'Gypsum'}[m.id];
+      const values=REAL_ROOF_TARGET_ADDITIVE_ROWS.filter(r=>{const date=parseGvizDate(r.Date);return date&&days.includes(toISO(date));}).map(r=>numOrNull(r['Additive Roof Xpert Cement Mill Roof Xpert '+term+' %'])).filter(v=>v!==null);
+      result.targetPercent=values.length?values.reduce((n,v)=>n+v,0)/values.length:null;
+    }
+    return result;
+  });
   const aggregates=CF_ADDITIVE_COLUMNS.map(f=>total(f,[f.key]));
   let adjustment=0,adjustmentDays=0,adjustmentCement=0,adjustmentPaired=0;
   days.forEach(d=>{
@@ -2264,7 +2303,7 @@ function clinkerAdditiveSummary(section,dateFrom,dateTo){
 function clinkerAdditiveTooltipRows(summary){
   if(!summary)return '';
   const rows=[...summary.materials,...(summary.adjustment?[summary.adjustment]:[]),summary.aggregates[2]];
-  return '<tr><td colspan="4" class="cf-material-heading">Individual additives — both blend streams (dry MT)</td></tr>'+rows.map(r=>`<tr><td class="rowhead">${r.label}</td><td>&mdash;</td><td>${r.value==null?'&mdash;':fmt(r.value,2)} <small>(${r.n}/${r.total}d)</small></td><td>${r.percent==null?'&mdash;':fmt(r.percent,2)+'%'}</td></tr>`).join('');
+  return '<tr><td colspan="4" class="cf-material-heading">Individual additives — both blend streams (dry MT)</td></tr>'+rows.map(r=>`<tr><td class="rowhead">${r.label}</td><td>${r.targetPercent==null?'&mdash;':fmt(r.targetPercent,2)+'%'}</td><td>${r.value==null?'&mdash;':fmt(r.value,2)} <small>(${r.n}/${r.total}d)</small></td><td>${r.percent==null?'&mdash;':fmt(r.percent,2)+'%'}</td></tr>`).join('');
 }
 function positionConsumptionPowerTooltip(card,panel){
   panel.style.visibility='hidden';panel.style.display='block';
@@ -2302,11 +2341,13 @@ function renderKPIs(){
   // of the table below.
   const ppcRow = computeSectionRow('Cement Mill PPC', state.dateFrom, state.dateTo);
   const opcRow = computeSectionRow('Cement Mill OPC', state.dateFrom, state.dateTo);
-  const cementPPC = ppcRow.actualProd, cementOPC = opcRow.actualProd, cementTotal = cementPPC + cementOPC;
-  const cementTgtTotal = ppcRow.targetProd + opcRow.targetProd;
+  const roofRow=computeSectionRow('Cement Mill Roof Xpert',state.dateFrom,state.dateTo);
+  const cementPPC = ppcRow.actualProd, cementOPC = opcRow.actualProd,cementRoof=roofRow.actualProd, cementTotal = cementPPC + cementOPC + cementRoof;
+  const cementTgtTotal = ppcRow.targetProd + opcRow.targetProd+(roofRow.targetProd||0);
   const cementBadge = combineLiveBadge([
     {full: ppcRow.targetCoverage==='full' && ppcRow.actualCoverage==='full', live: ppcRow.targetLive || ppcRow.actualLive},
     {full: opcRow.targetCoverage==='full' && opcRow.actualCoverage==='full', live: opcRow.targetLive || opcRow.actualLive},
+    {full:roofRow.actualCoverage==='full'&&(!(roofRow.actualProd>0)||roofRow.targetCoverage==='full'),live:roofRow.actualLive||roofRow.targetLive},
   ]);
 
   // ---- Plant Availability / Plant Utilization = the exact same real formula & data as the
@@ -2344,6 +2385,8 @@ function renderKPIs(){
   const targetClinkerFactorOPC = opcAdditive.avg!=null ? 100-opcAdditive.avg : null;
   const ppcClinkerActual = realClinkerFactorActual('Cement Mill PPC', state.dateFrom, state.dateTo);
   const opcClinkerActual = realClinkerFactorActual('Cement Mill OPC', state.dateFrom, state.dateTo);
+  const roofAdditive=realCementAdditivePct('Cement Mill Roof Xpert',state.dateFrom,state.dateTo),roofClinkerActual=realClinkerFactorActual('Cement Mill Roof Xpert',state.dateFrom,state.dateTo);
+  const targetClinkerFactorRoof=roofAdditive.avg==null?null:100-roofAdditive.avg;
   const coverageBadge = (a)=> a.total===0 ? 'SAMPLE' : (a.full ? 'LIVE' : (a.covered>0 ? 'LIVE (partial)' : 'SAMPLE'));
   const combineBadge2 = (b1,b2)=>{
     if(b1==='LIVE' && b2==='LIVE') return 'LIVE';
@@ -2362,9 +2405,9 @@ function renderKPIs(){
       hover: { kind:'prod', title:'Clinker Production = Kiln&rsquo;s real Target / Actual Production for this window (Production &amp; MTBF table, Kiln row)',
         badge: clinkerBadge, rows: [{label:'Kiln (Clinker)', target: clinkerTgt, actual: clinker}],
         totalLabel: null } },
-    {label:'Cement Production', value: fmt(cementTotal,0), unit:'MT', delta: ((cementTotal/cementTgtTotal)-1)*100, sub: 'Target '+fmt(cementTgtTotal,0)+' MT (PPC '+fmt(cementPPC,0)+' + OPC '+fmt(cementOPC,0)+')',
-      hover: { kind:'prod', title:'Cement Production = Cement PPC + Cement OPC&rsquo;s real Target / Actual Production for this window (Production &amp; MTBF table)',
-        badge: cementBadge, rows: [{label:'Cement PPC', target: ppcRow.targetProd, actual: ppcRow.actualProd}, {label:'Cement OPC', target: opcRow.targetProd, actual: opcRow.actualProd}],
+    {label:'Cement Production', value: fmt(cementTotal,0), unit:'MT', delta: ((cementTotal/cementTgtTotal)-1)*100, sub: 'Target '+fmt(cementTgtTotal,0)+' MT (PPC '+fmt(cementPPC,0)+' + OPC '+fmt(cementOPC,0)+' + Roof Xpert '+fmt(cementRoof,0)+')',
+      hover: { kind:'prod', title:'Cement Production = Cement PPC + Cement OPC + Roof Xpert&rsquo;s real Target / Actual Production for this window (Production &amp; MTBF table)',
+        badge: cementBadge, rows: [{label:'Cement PPC', target: ppcRow.targetProd, actual: ppcRow.actualProd}, {label:'Cement OPC', target: opcRow.targetProd, actual: opcRow.actualProd},{label:'Cement Roof Xpert',target:roofRow.targetProd,actual:cementRoof}],
         totalLabel: 'Cement Total', totalTarget: cementTgtTotal, totalActual: cementTotal } },
     {label:'Plant Availability', value: fmt(avail,1), unit:'%', delta: avail-95, sub: 'Target 95.0%',
       hover: { kind:'hours', title:'Plant Availability = &Sigma; Running Hour &divide; &Sigma; Planned Hours &times; 100, summed over the 7 physical departments (Cement Mill PPC+OPC share one mill) &mdash; same formula &amp; data as the Plant Overall row below',
@@ -2422,6 +2465,15 @@ function renderKPIs(){
         actualBoundsText: boundsRangeText(REAL_CLINKER_BOUNDS,'Cement Mill OPC'),
         avgAdditive: opcAdditive.avg, targetCoveredDays: opcAdditive.covered, targetTotalDays: opcAdditive.total, targetResult: targetClinkerFactorOPC,
         actualClinker: opcClinkerActual.clinker, actualCement: opcClinkerActual.cement, actualCoveredDays: opcClinkerActual.covered, actualTotalDays: opcClinkerActual.total, actualResult: opcClinkerActual.actual } },
+    {label:'Clinker Factor — Roof Xpert', value: fmt(roofClinkerActual.actual,1), unit:'%', lowerIsBetter: true,
+      delta: (roofClinkerActual.actual!=null && targetClinkerFactorRoof!=null) ? (roofClinkerActual.actual-targetClinkerFactorRoof) : null,
+      sub: 'Target '+fmt(targetClinkerFactorRoof,1)+'%'
+        + (roofClinkerActual.actual==null ? ' &middot; no Actual data in this window (PMS covers through '+boundsRangeText(REAL_CLINKER_BOUNDS,'Cement Mill Roof Xpert').split(' to ')[1]+')' : ''),
+      hover: { kind:'clinkerfactor', additiveDetails:clinkerAdditiveSummary('Cement Mill Roof Xpert',state.dateFrom,state.dateTo), title:'Clinker Factor (Roof Xpert): Target = 100 &minus; average(Total Additive %) &mdash; Production Target sheet, Roof Xpert Total Additive column. Actual = &Sigma;(Clinker Dry Qty) &divide; &Sigma;(Total Cement Dry Qty) &times; 100 &mdash; PMS Cement Mill shift log, column CG',
+        badge: combineBadge2(coverageBadge(roofAdditive), coverageBadge(roofClinkerActual)),
+        actualBoundsText: boundsRangeText(REAL_CLINKER_BOUNDS,'Cement Mill Roof Xpert'),
+        avgAdditive: roofAdditive.avg, targetCoveredDays: roofAdditive.covered, targetTotalDays: roofAdditive.total, targetResult: targetClinkerFactorRoof,
+        actualClinker: roofClinkerActual.clinker, actualCement: roofClinkerActual.cement, actualCoveredDays: roofClinkerActual.covered, actualTotalDays: roofClinkerActual.total, actualResult: roofClinkerActual.actual } },
     {label:'Kiln Specific Heat', value: fmt(kilnSpHeatActual.value,1), unit:'kcal/kg', lowerIsBetter: true,
       delta: (kilnSpHeatActual.value!=null && kilnSpHeatTarget.value!=null) ? (kilnSpHeatActual.value-kilnSpHeatTarget.value) : null,
       sub: 'Target '+fmt(kilnSpHeatTarget.value,1)+' kcal/kg'
@@ -2653,12 +2705,15 @@ function computeSectionRow(secKey, dateFrom, dateTo){
     targetProd = realTgt.prod;
     targetTph = realTgt.tph;
     targetPower = realTgt.power;
+  } else if(secKey==='Cement Mill Roof Xpert'){
+    targetProd=realTgt.prod;targetTph=realTgt.tph;targetPower=realTgt.power;
   } else {
     targetProd = t.tph * t.hours * nDays;
     targetTph = t.tph;
     targetPower = t.power;
   }
-  const gapPct = ((actualProd/targetProd)-1)*100;
+  if(secKey==='Cement Mill Roof Xpert'){targetProd=realTgt.prod;targetTph=realTgt.tph;targetPower=realTgt.power;}
+  const gapPct = targetProd>0&&actualProd!=null?((actualProd/targetProd)-1)*100:null;
 
   // ---- Actual Power (KWh/Ton Material): prefer REAL electrical sub-meter data (DMS Electrical). ----
   // Your formula: SUM(kWh over the window) / SUM(production over the window) -- same
@@ -2853,7 +2908,7 @@ function renderProductionTable(){
   document.getElementById('prodRangeLabel').textContent = toISO(state.dateFrom)+' to '+toISO(state.dateTo)+' ('+daysBetween(state.dateFrom,state.dateTo)+' days)';
   const body = document.getElementById('prodTableBody');
   const rows = [];
-  let cementPPCRow=null, cementOPCRow=null;
+  let cementPPCRow=null, cementOPCRow=null,cementRoofRow=null;
   SECTION_ORDER.forEach(s=>{
     if(s.computed) return;
     let key = s.key;
@@ -2861,6 +2916,7 @@ function renderProductionTable(){
     const r = computeSectionRow(key, state.dateFrom, state.dateTo);
     if(key==='Cement Mill PPC') cementPPCRow = r;
     if(key==='Cement Mill OPC') cementOPCRow = r;
+    if(key==='Cement Mill Roof Xpert')cementRoofRow=r;
     rows.push({label:s.label, color:s.color, r});
   });
   // MTBF -- All Sections plots Cement PPC and Cement OPC as their own separate bars (per your
@@ -2871,21 +2927,21 @@ function renderProductionTable(){
   // combined into one row via mergeCementMillRow) -- summing bdCount/mtbfActual across the 8
   // display rows would double-count Cement Mill's breakdowns, since PPC's and OPC's figures are
   // the same physical mill's numbers, not two independent departments.
-  const cementMillMerged = mergeCementMillRow(cementPPCRow, cementOPCRow);
-  const baseRows = rows.filter(x=>x.label!=='Cement PPC' && x.label!=='Cement OPC').map(x=>x.r).concat([cementMillMerged]);
+  const cementMillMerged = mergeCementMillRow(cementPPCRow, cementOPCRow,cementRoofRow);
+  const baseRows = rows.filter(x=>!CEMENT_PRODUCT_KEYS.includes(x.r.secKey)).map(x=>x.r).concat([cementMillMerged]);
   // Insert the same combined figures as a "Cement Total" row after Cement OPC in the main table:
   // Production/Actual Power combine (genuinely product-specific/shared-meter respectively), and
   // MTBF Tgt/Act/MTTR/BD Cnt/Availability/Utilization/Performance% now correctly combine too
   // (mergeCementMillRow takes those straight from one physical mill's real figures instead of the
   // old buggy sum/blank).
   if(cementPPCRow && cementOPCRow){
-    const idx = rows.findIndex(x=>x.label==='Cement OPC');
+    const idx = rows.findIndex(x=>x.label==='Cement Roof Xpert');
     rows.splice(idx+1,0,{label:'Cement Total', color:'var(--series-8)', r:cementMillMerged, dim:true});
   }
 
   body.innerHTML = rows.map(({label,color,r,dim})=>{
     const gapCls = r.gapPct>=0 ? 'up':'down';
-    const verifBadge = r.targetCoverage==='full'
+    const verifBadge = r.secKey==='Cement Mill Roof Xpert'&&r.targetProd==null?'<span class="chip sample">NO PRODUCTION TARGET</span>':r.targetCoverage==='full'
       ? '<span class="chip live" style="margin-left:7px;" title="Target Production/TPH/Power read directly from your Production Target sheet for every day in this window"><span class="chip-dot"></span>TARGET CONFIRMED</span>'
       : r.targetCoverage==='partial'
       ? `<span class="chip live" style="margin-left:7px;" title="Your Production Target sheet covers ${r.targetCoveredDays} of ${r.targetTotalDays} days in this window -- the figure shown is the real sum for those ${r.targetCoveredDays} days, not a flat estimate">TARGET CONFIRMED (${r.targetCoveredDays}/${r.targetTotalDays}d)</span>`
@@ -2907,7 +2963,7 @@ function renderProductionTable(){
       : r.powerCoverage==='partial'
       ? `<span class="chip live" style="margin-left:6px;" title="Real electrical + production data covers ${r.powerCoveredDays} of ${r.powerTotalDays} days in this window -- the figure shown is the real sum for those ${r.powerCoveredDays} days, not a sample"><span class="chip-dot"></span>LIVE (${r.powerCoveredDays}/${r.powerTotalDays}d)</span>`
       : `<span class="chip sample" style="margin-left:6px;" title="No day in this window is covered by your DMS Electrical log for this section yet (that log covers ${boundsRangeText(REAL_POWER_BOUNDS, powerKey)}). Showing blank rather than a guessed value.">DATA NOT AVAILABLE</span>`;
-    const performancePct = r.gapPct + 100;
+    const performancePct = r.gapPct==null?null:r.gapPct+100;
     const performanceCoverage = (r.actualCoverage==='none' || r.targetCoverage==='none') ? 'none'
       : ((r.actualCoverage==='full' && r.targetCoverage==='full') ? 'full' : 'partial');
     const performanceBadge = performanceCoverage==='full'
@@ -2921,7 +2977,7 @@ function renderProductionTable(){
       ? `<span class="chip live" style="margin-left:6px;" title="Real Plant Stoppage / PMS data covers ${r.availUtilCoveredDays} of ${r.availUtilTotalDays} days in this window -- the figure shown is the real ratio for those ${r.availUtilCoveredDays} days, not a sample"><span class="chip-dot"></span>LIVE (${r.availUtilCoveredDays}/${r.availUtilTotalDays}d)</span>`
       : '<span class="chip sample" style="margin-left:6px;" title="No day in this window is covered by your Plant Stoppage log / PMS running-hour data yet for this section. Showing blank rather than a guessed value.">DATA NOT AVAILABLE</span>';
     const qualityPct = r.qualityHasMapping ? (r.actualProd>0 ? ((r.actualProd - r.badQualityProd)/r.actualProd)*100 : null) : null;
-    const oeePct = (qualityPct!=null) ? (Math.round(r.avail*100)/100) * (Math.round(performancePct*100)/100) * (Math.round(qualityPct*100)/100) / 10000 : null;
+    const oeePct = (qualityPct!=null&&performancePct!=null) ? (Math.round(r.avail*100)/100) * (Math.round(performancePct*100)/100) * (Math.round(qualityPct*100)/100) / 10000 : null;
     const qTooltip = r.qualityHasMapping ? escAttr(qualityTooltipText(r)) : '';
     const qualityBadge = !r.qualityHasMapping
       ? '<span class="chip sample" style="margin-left:6px;" title="No quality parameter is logged anywhere in your QMS sheets for this section -- Quality % and OEE % cannot be judged here, never assumed 100%">NOT TRACKED</span>'
@@ -2950,7 +3006,7 @@ function renderProductionTable(){
       <td${tt(prodColTip('bdCount',r))}>${r.bdCount!=null?r.bdCount:'&mdash;'}</td>
       <td${tt(prodColTip('avail',r))}>${r.avail!=null?statusChip(r.avail,95)+' <span style="margin-left:4px">'+fmt(r.avail,1)+'%</span>':'&mdash;'}${dim?'':availUtilBadge}</td>
       <td${tt(prodColTip('util',r))}>${r.util!=null?fmt(r.util,1)+'%':'&mdash;'}${dim?'':availUtilBadge}</td>
-      <td${tt(prodColTip('performancePct',r))}>${!isNaN(performancePct)?fmt(performancePct,1)+'%':'&mdash;'}${dim?'':performanceBadge}</td>
+      <td${tt(prodColTip('performancePct',r))}>${performancePct!=null&&!isNaN(performancePct)?fmt(performancePct,1)+'%':'&mdash;'}${dim?'':performanceBadge}</td>
     </tr>`;
   }).join('');
 
@@ -3494,7 +3550,7 @@ function renderMtbfDeptTable(labels, actual, target, noteHtml){
 // Match PMS and stoppage coverage by day before summing; never average daily percentages.
 function reliabilityHours(sec, dateFrom, dateTo, dept){
   const stopKey = MTBF_STOPPAGE_KEY[sec] || sec;
-  const runKeys = sec==='Cement Mill' ? ['Cement Mill PPC','Cement Mill OPC'] : [sec];
+  const runKeys = sec==='Cement Mill' ? CEMENT_PRODUCT_KEYS : [sec];
   const bounds = effectiveStoppageBounds()[stopKey];
   const days = isoRangeDays(dateFrom,dateTo);
   let run=0, breakdown=0, covered=0;
@@ -3698,6 +3754,7 @@ const PRODUCTION_TO_QUALITY_GROUP = {
   'Kiln': 'Clinker',
   'Cement Mill PPC': 'Cement PPC',
   'Cement Mill OPC': 'Cement OPC',
+  'Cement Mill Roof Xpert':'Cement Roof Xpert',
 };
 // Per your decision (data showed that with every registered parameter counting, "ANY one out of
 // spec" flags nearly 100% of days bad in every section, since each section tracks many parameters
@@ -3713,6 +3770,7 @@ const CRITICAL_QUALITY_PARAMS = {
   'Kiln': ['Free Lime','L.S.F %','S.M','Liquid %','Liter Weight (In Gram per litre)'],
   'Cement Mill PPC': ['Blaine (m2/kg)','Residue (R+ 45 μm) %'],
   'Cement Mill OPC': ['Blaine (m2/kg)','Residue (R+ 45 μm) %'],
+  'Cement Mill Roof Xpert':['Blaine (m2/kg)','Residue (R+ 45 μm) %'],
 };
 // Returns the list of {dataKey, param, min, max} quality-spec entries applicable to secKey --
 // only parameters that (a) have a REGISTERED target (Target/Min/Max) in Dim_Parameter or
@@ -4438,6 +4496,13 @@ async function fetchLiveApiPayload(force){
 }
 // Read the current Loading sheet separately so backdated corrections do not wait
 // for the large all-worksheet cache. Replace its snapshot; never sum the two copies.
+async function fetchCementProductionTargets(){
+  const url=new URL(document.getElementById('appsScriptUrlInput').value.trim());url.searchParams.set('cementtargets','1');
+  const response=await fetch(url.toString(),{cache:'no-store'});if(!response.ok)throw new Error('Production targets HTTP '+response.status);
+  const p=await response.json(),rows=p.productionTargetRows;
+  if(!Array.isArray(rows)||!rows.length||!findColLive(rows,'Cement Mill Roof Xpert Power'))throw new Error('Fresh Roof Xpert target columns unavailable');
+  return rows;
+}
 async function fetchFreshPackingLoading(){
   const url=new URL(document.getElementById('appsScriptUrlInput').value.trim());
   url.searchParams.set('loading','1');
@@ -4938,7 +5003,7 @@ function refreshLiveProduction(payload){
     // as behind. So every row's date, matched or not, extends BOTH types' coverage bounds.
     function touchCementBounds(iso){
       if(!iso) return;
-      ['Cement Mill PPC','Cement Mill OPC'].forEach(sec=>{
+      CEMENT_PRODUCT_KEYS.forEach(sec=>{
         const b = (bounds[sec] = bounds[sec] || {min: iso, max: iso});
         if(iso < b.min) b.min = iso;
         if(iso > b.max) b.max = iso;
@@ -4949,6 +5014,7 @@ function refreshLiveProduction(payload){
       const t = raw.toUpperCase();
       const iso = isoOf(dCol, r);
       touchCementBounds(iso);
+      if(cementProductKey(t)==='Cement Mill Roof Xpert'){addRec('Cement Mill Roof Xpert',iso,parseHoursCell(r[rCol])||0,numOrNull(r[pCol])||0);return;}
       if(t.indexOf('PPC') !== -1){ ppcCount++; addRec('Cement Mill PPC', iso, parseHoursCell(r[rCol])||0, numOrNull(r[pCol])||0); return; }
       if(t.indexOf('OPC') !== -1){ opcCount++; addRec('Cement Mill OPC', iso, parseHoursCell(r[rCol])||0, numOrNull(r[pCol])||0); return; }
       if(raw) unmatched[raw] = (unmatched[raw]||0) + 1;
@@ -5008,7 +5074,7 @@ function refreshLiveProduction(payload){
   }
   const referenceMax = rawMaxes.filter(d => d <= todayIso).sort().pop();
   if(referenceMax){
-    ['Cement Mill PPC','Cement Mill OPC'].forEach(sec=>{
+    CEMENT_PRODUCT_KEYS.forEach(sec=>{
       const b = bounds[sec];
       if(!b){ errors.push('PMS Cement Mill (VRPM+Ball Mill): no live rows at all matched for '+sec+' this refresh (your other sections\' logs already reach through '+referenceMax+').'); return; }
       if(b.max < referenceMax){
@@ -5262,6 +5328,7 @@ function refreshLiveTargetProduction(payload){
     {sec:'Kiln',             run:'Kiln Running Hour',             tph:'Kiln TPH',             prod:'Kiln Production',             power:'Kiln Specific Power'},
     {sec:'Cement Mill PPC',  run:'Cement Mill PPC Running Hour',  tph:'Cement Mill PPC TPH',  prod:'Cement Mill PPC Production',  power:'Cement Mill PPC Power'},
     {sec:'Cement Mill OPC',  run:'Cement Mill OPC Running Hour',  tph:'Cement Mill OPC TPH',  prod:'Cement Mill OPC Production',  power:'Cement Mill OPC Power'},
+    {sec:'Cement Mill Roof Xpert',run:'Cement Mill Roof Xpert Running Hour',tph:'Cement Mill Roof Xpert TPH',prod:'Cement Mill Roof Xpert Production',power:'Cement Mill Roof Xpert Power'},
     {sec:'Packing Plant',    run:'Packing Plant Running Hour',    tph:'Packing Plant TPH',    prod:'Packing Plant Packing',       power:'Packing Plant Power'},
   ];
   const colIdx = SECTIONS.map(s=>({
@@ -5300,10 +5367,10 @@ function refreshLiveTargetProduction(payload){
 // thing to check in the script -- see the chat note about this.
 function refreshLiveClinkerFactor(payload){
   const errors = [];
-  const additive = {'Cement Mill PPC':{}, 'Cement Mill OPC':{}};
+  const additive = {'Cement Mill PPC':{}, 'Cement Mill OPC':{}, 'Cement Mill Roof Xpert':{}};
   const additiveBounds = {};
-  const clinker = {'Cement Mill PPC':{}, 'Cement Mill OPC':{}};
-  const cement = {'Cement Mill PPC':{}, 'Cement Mill OPC':{}};
+  const clinker = {'Cement Mill PPC':{}, 'Cement Mill OPC':{}, 'Cement Mill Roof Xpert':{}};
+  const cement = {'Cement Mill PPC':{}, 'Cement Mill OPC':{}, 'Cement Mill Roof Xpert':{}};
   const clinkerBounds = {};
   function addBound(store, sec, iso){
     const b = (store[sec] = store[sec] || {min: iso, max: iso});
@@ -5321,6 +5388,7 @@ function refreshLiveClinkerFactor(payload){
     const dCol = findColLive(rows, 'Date');
     const ppcCol = findColLive(rows, 'PPC Total Additive');
     const opcCol = findColLive(rows, 'OPC Total Additive');
+    const roofCol=Object.keys(rows[0]||{}).find(k=>normColName(k).includes('roof xpert')&&normColName(k).includes('total additive'));
     if(!dCol || !ppcCol || !opcCol){ errors.push(ws+': Total Additive % column(s) not found (columns BN/BV) -- Clinker Factor Target not refreshed'); return; }
     rows.forEach(r=>{
       const iso = isoOfCell(r[dCol]);
@@ -5328,6 +5396,7 @@ function refreshLiveClinkerFactor(payload){
       const ppc = normalizePctLive(numOrNull(r[ppcCol])), opc = normalizePctLive(numOrNull(r[opcCol]));
       if(ppc!=null){ additive['Cement Mill PPC'][iso] = ppc; addBound(additiveBounds,'Cement Mill PPC',iso); }
       if(opc!=null){ additive['Cement Mill OPC'][iso] = opc; addBound(additiveBounds,'Cement Mill OPC',iso); }
+      const roof=roofCol?normalizePctLive(numOrNull(r[roofCol])):null;if(roof!=null){additive['Cement Mill Roof Xpert'][iso]=roof;addBound(additiveBounds,'Cement Mill Roof Xpert',iso);}
     });
   })();
   (function(){
@@ -5339,8 +5408,7 @@ function refreshLiveClinkerFactor(payload){
     if(!dCol || !tCol || !clkCol || !cemCol){ errors.push(ws+': column not found for Clinker Factor Actual'); return; }
     rows.forEach(r=>{
       const t = String(r[tCol]||'').trim().toUpperCase();
-      if(t!=='PPC' && t!=='OPC') return;
-      const sec = t==='PPC' ? 'Cement Mill PPC' : 'Cement Mill OPC';
+      const sec=cementProductKey(t);if(!sec)return;
       const iso = isoOfCell(r[dCol]);
       if(!iso) return;
       const clk = numOrNull(r[clkCol])||0, cem = numOrNull(r[cemCol])||0;
@@ -5497,15 +5565,17 @@ async function doLiveQualityRefresh(){
     // Fetch your Apps Script payload and the published Plant Stoppage CSV concurrently -- the CSV
     // fetch is a plain static-file request so it typically finishes long before the Apps Script
     // call does; running them together means the CSV never adds to the wait.
-    const [payload, csvRowsResult, gridExportResult, cfAdditiveResult, generationCheckResult, loadingRowsResult] = await Promise.all([
+    let [payload, csvRowsResult, gridExportResult, cfAdditiveResult, generationCheckResult, loadingRowsResult,cementTargetResult] = await Promise.all([
       fetchLiveApiPayload(true),
       fetchPublishedStoppageCsv().then(rows => ({rows, error: null})).catch(e => ({rows: null, error: e.message})),
       fetchTopGridExport().then(daily=>({daily,error:null})).catch(e=>({daily:{},error:e.message})),
       fetchClinkerAdditives().then(data=>({data,error:null})).catch(e=>({data:null,error:e.message})),
       fetchGenerationCheck().then(data=>setGenerationCheckResult({data,error:null})).catch(e=>setGenerationCheckResult({data:[],error:e.message})),
       fetchFreshPackingLoading().then(rows=>({rows,error:null})).catch(e=>({rows:null,error:e.message})),
+      fetchCementProductionTargets().then(rows=>({rows,error:null})).catch(e=>({rows:null,error:e.message})),
     ]);
     if(refreshTicker){ clearInterval(refreshTicker); refreshTicker = null; }
+    if(cementTargetResult.rows)payload={...payload,worksheets:{...payload.worksheets,'Production Target':cementTargetResult.rows}};
     const {data, errors} = refreshLiveQuality(payload);
     const targetResult = refreshLiveTargets(payload);
     const prodResult = refreshLiveProduction(withFreshPackingLoading(payload,loadingRowsResult));
@@ -5525,6 +5595,7 @@ async function doLiveQualityRefresh(){
     GENERATION_CHECK_ERROR=generationCheckResult.error;
     const powerResult = refreshLivePower(payload);
     const targetProdResult = refreshLiveTargetProduction(payload);
+    REAL_ROOF_TARGET_ADDITIVE_ROWS=payload.worksheets?.['Production Target']||[];
     const clinkerResult = refreshLiveClinkerFactor(payload);
     const cachedAdditives=readClinkerAdditives((payload.worksheets||{})['PMS Cement Mill (VRPM+Ball Mill)']||[]);
     REAL_CF_ADDITIVES=cfAdditiveResult.error?cachedAdditives.data:cfAdditiveResult.data;
@@ -5548,6 +5619,7 @@ async function doLiveQualityRefresh(){
     if(gridExportResult.error) allErrors.push('Grid Export: '+gridExportResult.error);
     if(cfAdditiveResult.error) allErrors.push('Clinker additives: '+cfAdditiveResult.error);
     if(generationCheckResult.error) allErrors.push('Generation Check: '+generationCheckResult.error);
+    if(cementTargetResult.error)allErrors.push('Roof Xpert targets: '+cementTargetResult.error);
     if(loadingRowsResult.error)allErrors.push('Fresh Dispatch Loading: '+loadingRowsResult.error+'; using cached Loading data.');
     const stamp = new Date().toLocaleString('en-IN',{dateStyle:'medium', timeStyle:'short'});
     if(gotAny || targetResult.updated>0 || gotProd || gotStop || gotPower || gotTargetProd || gotAdditive || gotClinkerActual || gotCppActual || gotCppTarget || gotSpHeatTarget || gotSpHeatActual){
@@ -5560,8 +5632,8 @@ async function doLiveQualityRefresh(){
       if(gotStop){ REAL_STOPPAGE = Object.assign({}, REAL_STOPPAGE, stopResult.data); REAL_STOPPAGE_BOUNDS = Object.assign({}, REAL_STOPPAGE_BOUNDS, stopResult.bounds); REAL_STOPPAGE_DEPT = Object.assign({}, REAL_STOPPAGE_DEPT, stopResult.deptData); REAL_STOPPAGE_DEPT_HRS = stopResult.deptHours; RELIABILITY_DEPT_AVAILABLE = stopResult.deptHoursAvailable; }
       if(gotPower){ REAL_POWER = Object.assign({}, REAL_POWER, powerResult.data); REAL_POWER_BOUNDS = Object.assign({}, REAL_POWER_BOUNDS, powerResult.bounds); }
       if(gotTargetProd){ REAL_TARGET = Object.assign({}, REAL_TARGET, targetProdResult.data); REAL_TARGET_BOUNDS = Object.assign({}, REAL_TARGET_BOUNDS, targetProdResult.bounds); }
-      if(gotAdditive){ ['Cement Mill PPC','Cement Mill OPC'].forEach(sec=>{ if(Object.keys(clinkerResult.additive[sec]).length){ REAL_CEMENT_ADDITIVE[sec]=clinkerResult.additive[sec]; REAL_CEMENT_ADDITIVE_BOUNDS[sec]=clinkerResult.additiveBounds[sec]; } }); }
-      if(gotClinkerActual){ ['Cement Mill PPC','Cement Mill OPC'].forEach(sec=>{ if(Object.keys(clinkerResult.clinker[sec]).length){ REAL_CLINKER[sec]=clinkerResult.clinker[sec]; REAL_CLINKER_CEMENT[sec]=clinkerResult.cement[sec]; REAL_CLINKER_BOUNDS[sec]=clinkerResult.clinkerBounds[sec]; } }); }
+      if(gotAdditive){ CEMENT_PRODUCT_KEYS.forEach(sec=>{ if(Object.keys(clinkerResult.additive[sec]).length){ REAL_CEMENT_ADDITIVE[sec]=clinkerResult.additive[sec]; REAL_CEMENT_ADDITIVE_BOUNDS[sec]=clinkerResult.additiveBounds[sec]; } }); }
+      if(gotClinkerActual){ CEMENT_PRODUCT_KEYS.forEach(sec=>{ if(Object.keys(clinkerResult.clinker[sec]).length){ REAL_CLINKER[sec]=clinkerResult.clinker[sec]; REAL_CLINKER_CEMENT[sec]=clinkerResult.cement[sec]; REAL_CLINKER_BOUNDS[sec]=clinkerResult.clinkerBounds[sec]; } }); }
       if(gotCppActual){ REAL_CPP_ORDER.forEach(col=>{ if(Object.keys(cppResult.daily[col]||{}).length){ REAL_CPP[col]=cppResult.daily[col]; } }); if(cppResult.moistBounds) REAL_CPP_COL_BOUNDS[CPP_MOIST_COL] = cppResult.moistBounds; if(cppResult.bounds) REAL_CPP_BOUNDS = cppResult.bounds; }
       if(gotCppTarget){ Object.keys(cppResult.targetDaily).forEach(col=>{ if(Object.keys(cppResult.targetDaily[col]).length){ REAL_CPP_TARGET[col]=cppResult.targetDaily[col]; } }); if(cppResult.targetBounds) REAL_CPP_TARGET_BOUNDS = cppResult.targetBounds; }
       if(gotSpHeatTarget){ REAL_KILN_SPHEAT_TARGET = Object.assign({}, REAL_KILN_SPHEAT_TARGET, spHeatResult.targetDaily); if(spHeatResult.targetBounds) REAL_KILN_SPHEAT_TARGET_BOUNDS = spHeatResult.targetBounds; }
@@ -5672,11 +5744,11 @@ function buildDpmInsightModel(from,to){
   }
   const raw={},old={};
   SECTION_ORDER.filter(s=>!s.computed).forEach(s=>{raw[s.key]=computeSectionRow(s.key,from,to);old[s.key]=computeSectionRow(s.key,previous.from,previous.to);});
-  const combined=mergeCementMillRow(raw['Cement Mill PPC'],raw['Cement Mill OPC']),oldCombined=mergeCementMillRow(old['Cement Mill PPC'],old['Cement Mill OPC']);
+  const combined=mergeCementMillRow(raw['Cement Mill PPC'],raw['Cement Mill OPC'],raw['Cement Mill Roof Xpert']),oldCombined=mergeCementMillRow(old['Cement Mill PPC'],old['Cement Mill OPC'],old['Cement Mill Roof Xpert']);
   const physical=['Additive Crusher','Crusher','Raw Mill','Coal Mill','Kiln','Cement Mill','Packing Plant'];
   const get=(s,past=false)=>s==='Cement Mill'?(past?oldCombined:combined):(past?old[s]:raw[s]);
   const sectionRows=physical.map(section=>({section,row:get(section),previous:get(section,true)}));
-  const production=sectionRows.concat(['Cement Mill PPC','Cement Mill OPC'].map(section=>({section,row:raw[section],previous:old[section]})));
+  const production=sectionRows.concat(CEMENT_PRODUCT_KEYS.map(section=>({section,row:raw[section],previous:old[section]})));
   production.forEach(({section,row:r,previous:p})=>{
     addMetric({id:'production:'+section,domain:'Production',area:dpmSectionLabel(section),metric:'Production',actual:r.actualProd,target:r.targetProd,unit:'MT',lower:false,
       full:r.actualCoverage==='full'&&r.targetCoverage==='full',previous:p.actualProd,previousFull:p.actualCoverage==='full',
