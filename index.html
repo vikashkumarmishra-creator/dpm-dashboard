@@ -710,7 +710,7 @@ html.boardroom .boardroom-toggle { background: #27e8ff !important; color: #02040
           <span class="chip sample" style="margin-left:8px;">DATA NOT AVAILABLE</span> = zero days in this window are covered by the uploaded files for this section yet (e.g. before Apr 2026 for most sections, or a section that wasn't running, or a refresh that didn't fully succeed) &mdash; shown blank rather than a guessed number.
         </p>
         <p class="hint" style="margin:8px 0 0;">This table, the MTBF/Stoppage charts below, and the Power chart further down can all pull live from your Apps Script endpoint too &mdash; use the same URL box and &quot;Refresh all live data&quot; button in the <a href="#quality-section">Quality Parameters</a> section above (one click refreshes everything). Kiln's Running Hours and clinker Production/TPH/%Gap both refresh live &mdash; clinker production applies your kiln-feed-to-clinker conversion factor per day (1.56 through 30 Jun 2026, 1.59 from 01 Jul 2026 onward). Target Production/TPH/Power also refresh live from your Production Target sheet, picking up any updates you make there for a given date.</p>
-        <p class="hint" style="margin:8px 0 0;"><b>Availability / Utilization</b> (per your formulas): Planned Hours = 24h&times;days in window &minus; (Planned Stoppage Hours + Delayed Hours). Per your confirmation that Calendar Hours = BD Hour + Delayed Hour + Planned Stoppage Hour + Running Hour, and per your correction that Delayed Hour sits alongside Planned Stoppage Hour (not alongside BD Hour), <b>Availability % = Running Hour &divide; Planned Hours &times; 100</b> now isolates Breakdown Hour as the only thing counted against Availability. <b>Utilization % = Running Hour &divide; Calendar Hours &times; 100</b> (unchanged &mdash; Calendar Hours itself still includes Delayed Hour). Plant Overall's Availability/Utilization combine running hours and stoppage hours across the 7 physical departments (Cement Mill PPC+OPC share one physical mill; Packing Plant's Calendar/Planned Hours are doubled since it combines two loading lines) before dividing, avoiding double-counting. Quality % / OEE % are being reworked (Bad Quality Production logic still being refined against your QMS data) and are temporarily removed from this table &mdash; will return once finalized.</p>
+        <p class="hint" style="margin:8px 0 0;"><b>Availability / Utilization</b> (per your formulas): Planned Hours = 24h&times;days in window &minus; (Planned Stoppage Hours + Delayed Hours). Per your confirmation that Calendar Hours = BD Hour + Delayed Hour + Planned Stoppage Hour + Running Hour, and per your correction that Delayed Hour sits alongside Planned Stoppage Hour (not alongside BD Hour), <b>Availability % = Running Hour &divide; Planned Hours &times; 100</b> now isolates Breakdown Hour as the only thing counted against Availability. <b>Utilization % = Running Hour &divide; Calendar Hours &times; 100</b> (unchanged &mdash; Calendar Hours itself still includes Delayed Hour). Plant Overall's Availability/Utilization combine running hours and stoppage hours across the 7 physical departments (Cement Mill PPC+OPC+Roof Xpert share one physical mill; Packing Plant's Calendar/Planned Hours are doubled since it combines two loading lines) before dividing, avoiding double-counting. Quality % / OEE % are being reworked (Bad Quality Production logic still being refined against your QMS data) and are temporarily removed from this table &mdash; will return once finalized.</p>
       </div>
     </details>
   </div>
@@ -837,7 +837,7 @@ html.boardroom .boardroom-toggle { background: #27e8ff !important; color: #02040
         <div class="tabs" id="csTabs"></div>
       </div>
     </div>
-    <p class="hint" style="margin:0 0 10px;">1/3/7/28-Day results for PPC, OPC, and Clinker (Ballmill grindability check), tracked separately from the Quality Parameters tables above since these results lag the original sample date by that many days. This section has its <b>own date range</b> below (independent of the main picker at the top) so you can look back far enough for 28-Day results to actually exist.</p>
+    <p class="hint" style="margin:0 0 10px;">1/3/7/28-Day results for PPC, OPC, Roof Xpert, and Clinker (Ballmill grindability check), tracked separately from the Quality Parameters tables above since these results lag the original sample date by that many days. This section has its <b>own date range</b> below (independent of the main picker at the top) so you can look back far enough for 28-Day results to actually exist.</p>
     <div class="control-group" id="csDatePresets" style="margin:0 0 10px;">
       <button class="preset-btn" data-cspreset="30d">30D</button>
       <button class="preset-btn active" data-cspreset="90d">90D</button>
@@ -1591,7 +1591,7 @@ function mergeCementMillRow(ppc, opc, roof=null){
     qualityBreakdown: (ppc.qualityBreakdown||[]).map(b=>({...b, group:'PPC'})).concat((opc.qualityBreakdown||[]).map(b=>({...b, group:'OPC'}))),
   };
 }
-// The 7 physical departments for the window, Cement Mill PPC+OPC already combined into one row via
+// The 7 physical departments for the window, Cement Mill PPC+OPC+Roof Xpert already combined into one row via
 // mergeCementMillRow above -- shared by any chart that plots one bar per PHYSICAL section rather
 // than per product (MTBF -- All Sections, Specific Power by Section). The "Production & MTBF --
 // Section-wise" table does NOT use this -- it keeps Cement PPC and Cement OPC as their own rows
@@ -2410,15 +2410,15 @@ function renderKPIs(){
         badge: cementBadge, rows: [{label:'Cement PPC', target: ppcRow.targetProd, actual: ppcRow.actualProd}, {label:'Cement OPC', target: opcRow.targetProd, actual: opcRow.actualProd},{label:'Cement Roof Xpert',target:roofRow.targetProd,actual:cementRoof}],
         totalLabel: 'Cement Total', totalTarget: cementTgtTotal, totalActual: cementTotal } },
     {label:'Plant Availability', value: fmt(avail,1), unit:'%', delta: avail-95, sub: 'Target 95.0%',
-      hover: { kind:'hours', title:'Plant Availability = &Sigma; Running Hour &divide; &Sigma; Planned Hours &times; 100, summed over the 7 physical departments (Cement Mill PPC+OPC share one mill) &mdash; same formula &amp; data as the Plant Overall row below',
+      hover: { kind:'hours', title:'Plant Availability = &Sigma; Running Hour &divide; &Sigma; Planned Hours &times; 100, summed over the 7 physical departments (Cement Mill PPC+OPC+Roof Xpert share one mill) &mdash; same formula &amp; data as the Plant Overall row below',
         badge: plantAU.badge, rows: plantAU.rows, metric:'avail',
         totalRun: plantAU.totalRun, totalPlanned: plantAU.totalPlanned, totalCalendar: plantAU.totalCalendar, result: avail } },
     {label:'Plant Utilization', value: fmt(util,1), unit:'%', delta: util-90, sub: 'Target 90.0%',
-      hover: { kind:'hours', title:'Plant Utilization = &Sigma; Running Hour &divide; &Sigma; Calendar Hours &times; 100, summed over the 7 physical departments (Cement Mill PPC+OPC share one mill) &mdash; same formula &amp; data as the Plant Overall row below',
+      hover: { kind:'hours', title:'Plant Utilization = &Sigma; Running Hour &divide; &Sigma; Calendar Hours &times; 100, summed over the 7 physical departments (Cement Mill PPC+OPC+Roof Xpert share one mill) &mdash; same formula &amp; data as the Plant Overall row below',
         badge: plantAU.badge, rows: plantAU.rows, metric:'util',
         totalRun: plantAU.totalRun, totalPlanned: plantAU.totalPlanned, totalCalendar: plantAU.totalCalendar, result: util } },
     {label:'Main Section Availability', value: fmt(mainAU.avail,1), unit:'%', delta: mainAU.avail-95, sub: 'Target 95.0%',
-      hover: { kind:'hours', title:'Main Section Availability = &Sigma; Running Hour &divide; &Sigma; Planned Hours &times; 100, summed over Raw Mill, Fuel Mill, Kiln &amp; Cement Mill (Main Section = Raw Mill + Fuel Mill + Kiln + Cement Mill; Cement Mill PPC+OPC share one mill)',
+      hover: { kind:'hours', title:'Main Section Availability = &Sigma; Running Hour &divide; &Sigma; Planned Hours &times; 100, summed over Raw Mill, Fuel Mill, Kiln &amp; Cement Mill (Main Section = Raw Mill + Fuel Mill + Kiln + Cement Mill; Cement Mill PPC+OPC+Roof Xpert share one mill)',
         badge: mainAU.badge, rows: mainAU.rows, metric:'avail', footLabel: 'Main Section',
         totalRun: mainAU.totalRun, totalPlanned: mainAU.totalPlanned, totalCalendar: mainAU.totalCalendar, result: mainAU.avail } },
     {label:'Support Section Availability', value: fmt(supportAU.avail,1), unit:'%', delta: supportAU.avail-95, sub: 'Target 95.0%',
@@ -2426,7 +2426,7 @@ function renderKPIs(){
         badge: supportAU.badge, rows: supportAU.rows, metric:'avail', footLabel: 'Support Section',
         totalRun: supportAU.totalRun, totalPlanned: supportAU.totalPlanned, totalCalendar: supportAU.totalCalendar, result: supportAU.avail } },
     {label:'Main Section Utilization', value: fmt(mainAU.util,1), unit:'%', delta: mainAU.util-95, sub: 'Target 95.0%',
-      hover: { kind:'hours', title:'Main Section Utilization = &Sigma; Running Hour &divide; &Sigma; Calendar Hours &times; 100, summed over Raw Mill, Fuel Mill, Kiln &amp; Cement Mill (Main Section = Raw Mill + Fuel Mill + Kiln + Cement Mill; Cement Mill PPC+OPC share one mill)',
+      hover: { kind:'hours', title:'Main Section Utilization = &Sigma; Running Hour &divide; &Sigma; Calendar Hours &times; 100, summed over Raw Mill, Fuel Mill, Kiln &amp; Cement Mill (Main Section = Raw Mill + Fuel Mill + Kiln + Cement Mill; Cement Mill PPC+OPC+Roof Xpert share one mill)',
         badge: mainAU.badge, rows: mainAU.rows, metric:'util', footLabel: 'Main Section',
         totalRun: mainAU.totalRun, totalPlanned: mainAU.totalPlanned, totalCalendar: mainAU.totalCalendar, result: mainAU.util } },
     {label:'Support Section Utilization', value: fmt(supportAU.util,1), unit:'%', delta: supportAU.util-95, sub: 'Target 95.0%',
@@ -3048,7 +3048,7 @@ function renderProductionTable(){
     : '<span class="chip sample" style="margin-left:6px;" title="One or more departments have zero real Target or Actual Production coverage for this window and fall back to an estimate -- see per-row badges above">MIXED</span>';
 
   // Plant-level Availability % / Utilization %: computed over the 7 unique PHYSICAL departments
-  // (Cement Mill PPC+OPC already share one combined row in `baseRows` above via mergeCementMillRow
+  // (Cement Mill PPC+OPC+Roof Xpert already share one combined row in `baseRows` above via mergeCementMillRow
   // -- one physical mill, one stoppage bucket, one running-hours combination, per
   // MTBF_STOPPAGE_KEY/realMtbfRunHours). Running hours summed first, then divided (not an average
   // of department ratios).
@@ -3071,7 +3071,7 @@ function renderProductionTable(){
   const plantAvail = plantPlannedHours>0 ? (plantAvailRun/plantPlannedHours)*100 : 0;
   const plantUtil = plantCalendarHours>0 ? (plantAvailRun/plantCalendarHours)*100 : 0;
   const plantAvailUtilBadge = plantAvailUtilFull
-    ? '<span class="chip live" style="margin-left:6px;" title="Summed over the 7 physical departments (Cement Mill PPC+OPC share one physical mill) -- running hours and stoppage hours all real for every day in this window"><span class="chip-dot"></span>LIVE</span>'
+    ? '<span class="chip live" style="margin-left:6px;" title="Summed over the 7 physical departments (Cement Mill PPC+OPC+Roof Xpert share one physical mill) -- running hours and stoppage hours all real for every day in this window"><span class="chip-dot"></span>LIVE</span>'
     : plantAvailUtilLive
     ? '<span class="chip live" style="margin-left:6px;" title="Every physical department has at least partial real Plant Stoppage / PMS coverage for this window -- see per-row badges above">LIVE (partial)</span>'
     : '<span class="chip sample" style="margin-left:6px;" title="One or more physical departments have zero real coverage for this window and are left blank rather than guessed -- see per-row badges above">MIXED</span>';
@@ -3103,7 +3103,7 @@ function renderProductionTable(){
   if(foot){
     foot.innerHTML = `<tr>
       <td class="rowhead">Plant Overall</td>
-      <td${tt('Target Production summed across the 7 physical departments (Cement Mill PPC+OPC combined).')}>${fmt(totalTargetProd,0)}${plantTargetBadge}</td>
+      <td${tt('Target Production summed across the 7 physical departments (Cement Mill PPC+OPC+Roof Xpert combined).')}>${fmt(totalTargetProd,0)}${plantTargetBadge}</td>
       <td>&mdash;</td><td>&mdash;</td>
       <td${tt('Actual Production summed across the 7 physical departments.')}>${fmt(totalActualProd,0)}${plantActualBadge}</td>
       <td>&mdash;</td>
@@ -3602,7 +3602,7 @@ function renderAvailDeptChart(){
   const noteHtml='<b>'+scope+'</b>: Reliability Factor = Running Hours &divide; (Running Hours + Breakdown Hours) &times; 100. '
     +'Running hours: PMS logs. Breakdown hours: Plant Stoppage log, type Breakdown only. Planned stoppages and delayed hours are excluded; planned hours are not used. '
     +(byDept?'Each department uses only its own attributed breakdown hours against the selected scope&rsquo;s running hours. Mechanical, Process, Electrical and Instrument are shown; other/unassigned departments remain included in section totals. ':'Section totals include all breakdown departments. ')
-    +'Plant Overall totals hours across seven physical sections before dividing; PPC and OPC share one Cement Mill. Only dates covered by both logs are included; partial coverage is labelled. No running or breakdown hours gives N/A. Target: 95% for every row. '
+    +'Plant Overall totals hours across seven physical sections before dividing; PPC, OPC and Roof Xpert share one Cement Mill. Only dates covered by both logs are included; partial coverage is labelled. No running or breakdown hours gives N/A. Target: 95% for every row. '
     +'<a href="https://www.researchgate.net/publication/327402134_Effect_of_Computerized_Maintenance_Management_System_on_a_Cement_Production_Plant" target="_blank" rel="noopener noreferrer">Formula reference: cement-plant reliability study</a>.';
   document.getElementById('availDeptNote').innerHTML=noteHtml;
   if(availDeptChartInstance)availDeptChartInstance.destroy();
